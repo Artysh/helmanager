@@ -1,0 +1,206 @@
+# Default values for helmanager
+
+replicaCount: 3
+
+image:
+  repository: ghcr.io/yourusername/helmanager
+  pullPolicy: IfNotPresent
+  tag: "latest"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "9090"
+  prometheus.io/path: "/metrics"
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  fsGroup: 1001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+    - ALL
+  readOnlyRootFilesystem: true
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3000
+  annotations: {}
+
+ingress:
+  enabled: true
+  className: "nginx"
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/ssl-protocols: "TLSv1.2 TLSv1.3"
+  hosts:
+    - host: helmanager.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: helmanager-tls
+      hosts:
+        - helmanager.example.com
+
+resources:
+  limits:
+    cpu: 1000m
+    memory: 1Gi
+  requests:
+    cpu: 250m
+    memory: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+nodeSelector: {}
+
+tolerations: []
+
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - helmanager
+          topologyKey: kubernetes.io/hostname
+
+# PostgreSQL dependency
+# ⚠️  Override these values for production! Do NOT use defaults in production.
+postgresql:
+  enabled: true
+  auth:
+    username: helmanager
+    # DEVELOPMENT ONLY — set a strong password for production
+    password: "development-only-change-me"
+    database: helmanager
+  primary:
+    persistence:
+      enabled: true
+      size: 20Gi
+    resources:
+      requests:
+        memory: 512Mi
+        cpu: 250m
+
+# Redis dependency
+# ⚠️  Override these values for production! Do NOT use defaults in production.
+redis:
+  enabled: true
+  auth:
+    enabled: true
+    # DEVELOPMENT ONLY — set a strong password for production
+    password: "development-only-change-me"
+  master:
+    persistence:
+      enabled: true
+      size: 5Gi
+    resources:
+      requests:
+        memory: 256Mi
+        cpu: 100m
+
+# Application configuration
+# ⚠️  All secrets below must be overridden for production deployments!
+# Use: helm install helmanager ./helm/helmanager --set config.nextauth.secret="YOUR_SECRET" ...
+# Or better: use externalSecrets (see below) with a secrets manager
+config:
+  # NextAuth
+  nextauth:
+    # REQUIRED: Generate with: openssl rand -base64 32
+    secret: ""
+    url: "https://helmanager.example.com"
+  
+  # GitHub OAuth (optional — leave empty to disable)
+  github:
+    clientId: ""
+    clientSecret: ""
+  
+  # GitHub App (optional — leave empty to disable)
+  githubApp:
+    id: ""
+    privateKey: ""
+  
+  # Encryption
+  encryption:
+    # REQUIRED: Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+    masterKey: ""
+  
+  # AWS (optional)
+  aws:
+    region: us-east-1
+    kmsKeyArn: ""
+    s3Bucket: ""
+  
+  # Stripe (optional — leave empty to disable billing)
+  stripe:
+    secretKey: ""
+    publishableKey: ""
+    webhookSecret: ""
+
+# External secrets operator integration
+externalSecrets:
+  enabled: false
+  secretStore:
+    name: aws-secrets-manager
+    kind: SecretStore
+  secrets:
+    - name: helmanager-secrets
+      target: helmanager-secrets
+      data:
+        - secretKey: NEXTAUTH_SECRET
+          remoteRef:
+            key: helmanager/nextauth-secret
+        - secretKey: GITHUB_CLIENT_SECRET
+          remoteRef:
+            key: helmanager/github-client-secret
+
+# Background worker
+worker:
+  enabled: true
+  replicaCount: 2
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+# Network policies
+networkPolicy:
+  enabled: true
+  policyTypes:
+    - Ingress
+    - Egress
+
+# Pod disruption budget
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+

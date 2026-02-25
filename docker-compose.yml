@@ -1,0 +1,121 @@
+# =============================================================================
+# Helmanager - Docker Compose (Development / Local Setup)
+# =============================================================================
+# All credentials below are DEVELOPMENT DEFAULTS for local use only.
+# ⚠️  DO NOT use these values in production!
+# For production, use proper secrets management (Vault, AWS Secrets Manager, etc.)
+# =============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      # Development-only database credentials
+      POSTGRES_USER: helmanager
+      POSTGRES_PASSWORD: helmanager_dev
+      POSTGRES_DB: helmanager
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U helmanager"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - helmanager-network
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --requirepass helmanager_dev
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "helmanager_dev", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - helmanager-network
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+      args:
+        - NODE_ENV=production
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      # Development-only connection strings (match postgres/redis service credentials above)
+      DATABASE_URL: "postgresql://helmanager:helmanager_dev@postgres:5432/helmanager"
+      REDIS_URL: "redis://:helmanager_dev@redis:6379"
+      NEXTAUTH_URL: "http://localhost:3000"
+      # ⚠️  Development-only secrets — generate unique values for production!
+      # Generate NEXTAUTH_SECRET with: openssl rand -base64 32
+      NEXTAUTH_SECRET: "development-secret-do-not-use-in-production"
+      # Generate ENCRYPTION_KEY with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+      ENCRYPTION_KEY: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"
+      NODE_ENV: "production"
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Seed database on first startup
+      SEED_DATABASE: "true"
+      # GitHub OAuth credentials (optional — set in .env file if needed)
+      GITHUB_CLIENT_ID: "${GITHUB_CLIENT_ID:-}"
+      GITHUB_CLIENT_SECRET: "${GITHUB_CLIENT_SECRET:-}"
+      NEXT_PUBLIC_GITHUB_OAUTH_ENABLED: "${NEXT_PUBLIC_GITHUB_OAUTH_ENABLED:-false}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - helmanager-network
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+      args:
+        - NODE_ENV=production
+    entrypoint: []
+    command: ["sh", "-c", "pnpm run jobs:worker"]
+    env_file:
+      - .env
+    environment:
+      # Development-only connection strings (must match app service above)
+      DATABASE_URL: "postgresql://helmanager:helmanager_dev@postgres:5432/helmanager"
+      REDIS_URL: "redis://:helmanager_dev@redis:6379"
+      # ⚠️  Development-only encryption key — generate a unique key for production!
+      ENCRYPTION_KEY: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"
+      NODE_ENV: "production"
+      NEXT_TELEMETRY_DISABLED: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      app:
+        condition: service_started
+    networks:
+      - helmanager-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  helmanager-network:
+    driver: bridge
+

@@ -1,0 +1,521 @@
+// Helmanager - Multi-tenant Prisma Schema
+// PostgreSQL with Row Level Security (RLS) enforcement
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema"]
+  binaryTargets   = ["native", "linux-musl-openssl-3.0.x", "linux-musl-arm64-openssl-3.0.x"]
+  engineType      = "binary"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// TENANCY & USERS
+// ============================================================================
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  region    String   @default("us-east-1") // us-east-1, eu-west-1
+  plan      Plan     @default(FREE)
+  
+  // Stripe billing
+  billingCustomerId       String?   @unique
+  billingSubscriptionId   String?
+  billingCurrentPeriodEnd DateTime?
+  
+  // Domain verification for SSO
+  verifiedDomains String[]
+  
+  // SSO configuration
+  ssoEnabled      Boolean  @default(false)
+  ssoProvider     String?  // saml, oidc
+  ssoMetadataUrl  String?
+  ssoEntityId     String?
+  
+  // SCIM
+  scimEnabled Boolean @default(false)
+  scimToken   String?
+  
+  // Feature flags
+  featureFlags Json @default("{}")
+  
+  // Metadata
+  metadata  Json      @default("{}")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  // Relations
+  memberships    Membership[]
+  repositories   Repository[]
+  credentials    Credential[]
+  fileIndexes    FileIndex[]
+  jobs           Job[]
+  policies       Policy[]
+  auditLogs      AuditLog[]
+  billingUsage   BillingUsage[]
+  invitations    Invitation[]
+  userPreferences UserPreference[]
+
+  @@index([slug])
+  @@map("tenants")
+}
+
+enum Plan {
+  FREE
+  TEAM
+  ENTERPRISE
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  password      String?   // For email/password auth
+
+  // OAuth
+  accounts      Account[]
+  sessions      Session[]
+  
+  // Tenant memberships
+  memberships   Membership[]
+  
+  // Preferences
+  themePreference String @default("dark") // dark, light
+  preferences     UserPreference[]
+  
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  
+  // Audit trail
+  auditLogs AuditLog[]
+  Invitation Invitation[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+model Membership {
+  id        String   @id @default(cuid())
+  tenantId  String
+  userId    String
+  role      Role     @default(VIEWER)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([tenantId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+model UserPreference {
+  id        String   @id @default(cuid())
+  userId    String
+  tenantId  String
+  
+  // Favorites stored as JSON array of file IDs and metadata
+  favorites Json     @default("[]")
+  
+  // Dashboard layout
+  dashboardLayout Json?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, tenantId])
+  @@index([userId])
+  @@index([tenantId])
+  @@map("user_preferences")
+}
+
+enum Role {
+  ORG_ADMIN
+  EDITOR
+  VIEWER
+}
+
+model Invitation {
+  id        String   @id @default(cuid())
+  tenantId  String
+  email     String
+  role      Role     @default(VIEWER)
+  token     String   @unique
+  expiresAt DateTime
+  
+  invitedBy String
+  inviter   User   @relation(fields: [invitedBy], references: [id])
+  
+  acceptedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([email])
+  @@map("invitations")
+}
+
+// ============================================================================
+// CREDENTIALS & GITHUB
+// ============================================================================
+
+model Credential {
+  id       String         @id @default(cuid())
+  tenantId String
+  type     CredentialType
+  label    String
+  
+  // Encrypted credential data (PAT, GitHub App private key, etc.)
+  encryptedData String @db.Text
+  
+  // Encryption metadata
+  keyVersion    String
+  algorithm     String @default("AES-256-GCM")
+  
+  createdBy  String
+  lastUsedAt DateTime?
+  rotatedAt  DateTime?
+  expiresAt  DateTime?
+  
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  repositories Repository[]
+
+  @@index([tenantId])
+  @@map("credentials")
+}
+
+enum CredentialType {
+  GITHUB_APP
+  GITHUB_PAT
+}
+
+// ============================================================================
+// REPOSITORIES & FILES
+// ============================================================================
+
+model Repository {
+  id            String  @id @default(cuid())
+  tenantId      String
+  provider      String  @default("github") // github, gitlab, etc.
+  
+  // GitHub org/owner and repo name
+  owner         String
+  name          String
+  fullName      String  // owner/name
+  
+  defaultBranch String  @default("main")
+  isPrivate     Boolean @default(true)
+  
+  // Credential used for access
+  credentialId  String
+  credential    Credential @relation(fields: [credentialId], references: [id])
+  
+  // Installation ID for GitHub Apps
+  installationId String?
+  
+  // Indexing settings
+  autoIndex     Boolean @default(true)
+  indexBranches String[] @default(["main"])
+  
+  // Last indexed
+  lastIndexedAt DateTime?
+  indexStatus   String?   // pending, indexing, completed, failed
+  
+  metadata  Json      @default("{}")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  fileIndexes FileIndex[]
+  policies    Policy[]
+
+  @@unique([tenantId, owner, name])
+  @@index([tenantId])
+  @@index([credentialId])
+  @@map("repositories")
+}
+
+model FileIndex {
+  id       String @id @default(cuid())
+  tenantId String
+  repoId   String
+  
+  // File location
+  path         String
+  branch       String
+  sha          String // Git blob SHA
+  
+  // Classification
+  tags         String[] // helm, kustomize, argocd, k8s:deployment, etc.
+  kind         String?  // Deployment, Service, Application, etc.
+  apiVersion   String?
+  
+  // Metadata
+  size         Int
+  hasTemplate  Boolean @default(false) // Contains Go template syntax
+  
+  // Last commit info
+  lastCommitSha     String?
+  lastCommitMessage String?
+  lastCommitAuthor  String?
+  lastCommitAt      DateTime?
+  
+  // Validation status
+  validationStatus String? // valid, invalid, warning, pending
+  validationErrors Json?
+  
+  // Cached content (optional, for fast display)
+  cachedContent String? @db.Text
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  repository Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, repoId, path, branch])
+  @@index([tenantId])
+  @@index([repoId])
+  @@index([tags])
+  @@index([kind])
+  @@map("file_indexes")
+}
+
+// ============================================================================
+// JOBS & BACKGROUND PROCESSING
+// ============================================================================
+
+model Job {
+  id       String  @id @default(cuid())
+  tenantId String
+  type     JobType
+  
+  status   JobStatus @default(PENDING)
+  
+  // Input/output
+  payload Json
+  result  Json?
+  
+  // Error tracking
+  error        String?
+  retryCount   Int     @default(0)
+  maxRetries   Int     @default(3)
+  
+  // Timing
+  startedAt  DateTime?
+  finishedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([status])
+  @@index([type])
+  @@map("jobs")
+}
+
+enum JobType {
+  REPO_SCAN
+  FILE_VALIDATE
+  WEBHOOK_PROCESS
+  CREDENTIAL_ROTATE
+  USAGE_AGGREGATE
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+// ============================================================================
+// POLICIES & RBAC
+// ============================================================================
+
+model Policy {
+  id       String  @id @default(cuid())
+  tenantId String
+  name     String
+  
+  // Scope
+  repoId     String?
+  repository Repository? @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  
+  pathPrefix String? // e.g., /charts/production/
+  
+  // Access control
+  allowedRoles Role[]
+  deniedRoles  Role[]
+  
+  // Resource filters
+  kindFilter String[] // e.g., ["Deployment", "Service"]
+  tagFilter  String[] // e.g., ["helm", "production"]
+  
+  enabled   Boolean  @default(true)
+  priority  Int      @default(0) // Higher priority wins
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([repoId])
+  @@map("policies")
+}
+
+// ============================================================================
+// AUDIT & COMPLIANCE
+// ============================================================================
+
+model AuditLog {
+  id       String @id @default(cuid())
+  tenantId String
+  
+  // Actor
+  actorId   String
+  actor     User   @relation(fields: [actorId], references: [id])
+  actorIp   String?
+  actorUa   String?
+  
+  // Action
+  action     String // create, update, delete, read, etc.
+  targetType String // file, repo, credential, etc.
+  targetId   String
+  
+  // Changes (for edit operations)
+  beforeHash String?
+  afterHash  String?
+  
+  // Context
+  metadata Json    @default("{}")
+  
+  createdAt DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([actorId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// BILLING & USAGE
+// ============================================================================
+
+model BillingUsage {
+  id       String @id @default(cuid())
+  tenantId String
+  
+  period DateTime // Start of billing period
+  
+  // Metrics
+  reposIndexed  Int @default(0)
+  filesIndexed  Int @default(0)
+  jobsRun       Int @default(0)
+  seats         Int @default(0)
+  apiCalls      Int @default(0)
+  
+  // Computed
+  totalCost Decimal? @db.Decimal(10, 2)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, period])
+  @@index([tenantId])
+  @@map("billing_usage")
+}
+
+// ============================================================================
+// FEATURE FLAGS
+// ============================================================================
+
+model FeatureFlag {
+  id          String  @id @default(cuid())
+  key         String  @unique
+  name        String
+  description String?
+  enabled     Boolean @default(false)
+  
+  // Rollout
+  rolloutPercentage Int @default(0) // 0-100
+  
+  // Targeting
+  tenantIds String[]
+  plans     Plan[]
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("feature_flags")
+}
+
