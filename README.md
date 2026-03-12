@@ -249,10 +249,6 @@ make up
 
 **Demo credentials will be displayed in the terminal output:**
 
-<div align="center">
-<img src="./media/demo-credentials.png" alt="Demo Credentials" width="600" />
-</div>
-
 **Useful Make commands:**
 ```bash
 make up        # Start all services
